@@ -8,7 +8,7 @@
 import SwiftUI
 
 @main
-struct touchmymacforiosApp: App {
+struct TouchLinkiOSApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
