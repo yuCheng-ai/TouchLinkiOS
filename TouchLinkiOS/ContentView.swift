@@ -228,25 +228,163 @@ struct ControlPadView: View {
     let sensitivity: Double
     
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 20)
-                .fill(Color(.secondarySystemBackground))
-                .shadow(color: Color.black.opacity(0.05), radius: 10, x: 0, y: 5)
+        TouchPadRepresentable(touchManager: touchManager, sensitivity: sensitivity)
+            .background(Color(.secondarySystemBackground))
+            .cornerRadius(20)
+            .shadow(color: Color.black.opacity(0.05), radius: 10, x: 0, y: 5)
+    }
+}
+
+struct TouchPadRepresentable: UIViewRepresentable {
+    let touchManager: TouchManager
+    let sensitivity: Double
+    
+    func makeUIView(context: Context) -> TouchPadUIView {
+        let view = TouchPadUIView()
+        view.touchManager = touchManager
+        view.sensitivity = sensitivity
+        return view
+    }
+    
+    func updateUIView(_ uiView: TouchPadUIView, context: Context) {
+        uiView.sensitivity = sensitivity
+    }
+}
+
+class TouchPadUIView: UIView {
+    var touchManager: TouchManager?
+    var sensitivity: Double = 2.0
+    
+    private var lastLocation: CGPoint?
+    private let hapticGenerator = UIImpactFeedbackGenerator(style: .medium)
+    
+    // 惯性滚动相关
+    private var displayLink: CADisplayLink?
+    private var scrollVelocity: CGPoint = .zero
+    private let friction: CGFloat = 0.92 // 摩擦系数
+    
+    // 三指手势相关
+    private var touchStartTime: TimeInterval = 0
+    private var startTouchPoint: CGPoint = .zero
+    private var isThreeFingerGesture = false
+    
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = true
+        hapticGenerator.prepare()
+        setupDisplayLink()
+    }
+    
+    private func setupDisplayLink() {
+        displayLink = CADisplayLink(target: self, selector: #selector(updateInertia))
+        displayLink?.add(to: .main, forMode: .common)
+        displayLink?.isPaused = true
+    }
+    
+    @objc private func updateInertia() {
+        if abs(scrollVelocity.x) < 0.1 && abs(scrollVelocity.y) < 0.1 {
+            displayLink?.isPaused = true
+            scrollVelocity = .zero
+            return
+        }
+        
+        // 发送惯性滚动指令
+        touchManager?.sendData(TouchData(action: .scroll, dx: Double(scrollVelocity.x), dy: Double(scrollVelocity.y), fingers: 2))
+        
+        // 应用摩擦力衰减
+        scrollVelocity.x *= friction
+        scrollVelocity.y *= friction
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
+    private func applyAcceleration(_ delta: CGFloat) -> CGFloat {
+        let absDelta = abs(delta)
+        let factor = 1.0 + (absDelta / 10.0)
+        return delta * factor
+    }
+    
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let allTouches = event?.allTouches else { return }
+        lastLocation = touches.first?.location(in: self)
+        displayLink?.isPaused = true // 触摸开始时停止惯性
+        
+        if allTouches.count == 3 {
+            isThreeFingerGesture = true
+            startTouchPoint = lastLocation ?? .zero
+            touchStartTime = ProcessInfo.processInfo.systemUptime
+        }
+    }
+    
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let allTouches = event?.allTouches,
+              let touch = touches.first,
+              let lastLoc = lastLocation else { return }
+        
+        let currentLocation = touch.location(in: self)
+        let rawDx = currentLocation.x - lastLoc.x
+        let rawDy = currentLocation.y - lastLoc.y
+        
+        if allTouches.count == 1 {
+            let dx = applyAcceleration(rawDx * sensitivity)
+            let dy = applyAcceleration(rawDy * sensitivity)
+            touchManager?.sendData(TouchData(action: .move, dx: dx, dy: dy, fingers: 1))
+        } else if allTouches.count == 2 {
+            // 计算即时速度用于惯性
+            scrollVelocity = CGPoint(x: rawDx * 1.5, y: rawDy * 1.5)
+            touchManager?.sendData(TouchData(action: .scroll, dx: Double(scrollVelocity.x), dy: Double(scrollVelocity.y), fingers: 2))
+        }
+        
+        lastLocation = currentLocation
+    }
+    
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let allTouches = event?.allTouches else { return }
+        
+        if isThreeFingerGesture && allTouches.count == 3 {
+            handleThreeFingerSwipe(endPoint: touches.first?.location(in: self) ?? .zero)
+            isThreeFingerGesture = false
+        } else if allTouches.count == 1 {
+            if let touch = touches.first, touch.tapCount == 1 {
+                hapticGenerator.impactOccurred()
+                touchManager?.sendData(TouchData(action: .leftDown, dx: 0, dy: 0, fingers: 1))
+                touchManager?.sendData(TouchData(action: .leftUp, dx: 0, dy: 0, fingers: 1))
+            }
+        } else if allTouches.count == 2 {
+            // 开启惯性滚动
+            if abs(scrollVelocity.x) > 2 || abs(scrollVelocity.y) > 2 {
+                displayLink?.isPaused = false
+            }
             
-            VStack(spacing: 12) {
-                Image(systemName: "hand.raised.slash")
-                    .font(.system(size: 40))
-                    .foregroundColor(.secondary)
-                
-                Text("功能已移除")
-                    .font(.system(size: 14))
-                    .foregroundColor(.secondary)
+            if let touch = touches.first, touch.tapCount == 1 {
+                hapticGenerator.impactOccurred(intensity: 0.8)
+                touchManager?.sendData(TouchData(action: .rightClick, dx: 0, dy: 0, fingers: 2))
+            }
+        }
+        
+        lastLocation = nil
+    }
+    
+    private func handleThreeFingerSwipe(endPoint: CGPoint) {
+        let dx = endPoint.x - startTouchPoint.x
+        let dy = endPoint.y - startTouchPoint.y
+        let threshold: CGFloat = 30
+        
+        if abs(dx) > abs(dy) {
+            if abs(dx) > threshold {
+                touchManager?.sendData(TouchData(action: dx > 0 ? .swipeRight : .swipeLeft, dx: 0, dy: 0, fingers: 3))
+                hapticGenerator.impactOccurred(intensity: 1.0)
+            }
+        } else {
+            if abs(dy) > threshold {
+                touchManager?.sendData(TouchData(action: dy > 0 ? .swipeDown : .swipeUp, dx: 0, dy: 0, fingers: 3))
+                hapticGenerator.impactOccurred(intensity: 1.0)
             }
         }
     }
 }
-
-// MARK: - UIKit TouchPad Implementation 已移除
 
 #Preview {
     ContentView()

@@ -11,7 +11,26 @@ struct BluetoothConfig {
     static let characteristicUUID = CBUUID(string: "88077D3A-2549-4152-A9F6-4318F8C8A367")
 }
 
-/// 接收到的触摸数据 (已移除)
+/// 触摸数据结构
+struct TouchData: Codable {
+    enum Action: String, Codable {
+        case move
+        case scroll
+        case leftDown
+        case leftUp
+        case rightClick
+        case doubleClick
+        case swipeLeft
+        case swipeRight
+        case swipeUp
+        case swipeDown
+    }
+    
+    let action: Action
+    let dx: Double
+    let dy: Double
+    let fingers: Int
+}
 
 /// 错误类型
 enum TouchError: LocalizedError {
@@ -246,8 +265,40 @@ class TouchManager: NSObject, ObservableObject {
     }
     
     // MARK: - Data Transmission
-    func sendTouch() {
-        // 功能已移除
+    func sendData(_ data: TouchData) {
+        guard let connection = connection, isConnected else {
+            if isBluetoothConnected {
+                sendBluetoothData(data)
+            }
+            return
+        }
+        
+        do {
+            let encoder = JSONEncoder()
+            var jsonData = try encoder.encode(data)
+            jsonData.append("\n".data(using: .utf8)!) // 使用换行符作为分隔符
+            
+            connection.send(content: jsonData, completion: .contentProcessed { error in
+                if let error = error {
+                    print("发送数据失败: \(error)")
+                }
+            })
+        } catch {
+            print("编码数据失败: \(error)")
+        }
+    }
+    
+    private func sendBluetoothData(_ data: TouchData) {
+        guard let peripheral = discoveredPeripheral,
+              let characteristic = touchCharacteristic else { return }
+        
+        do {
+            let encoder = JSONEncoder()
+            let jsonData = try encoder.encode(data)
+            peripheral.writeValue(jsonData, for: characteristic, type: .withoutResponse)
+        } catch {
+            print("蓝牙发送失败: \(error)")
+        }
     }
     
     // MARK: - Bluetooth Helpers
